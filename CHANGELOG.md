@@ -1,3 +1,10 @@
+# [3.3.0](https://github.com/mkXultra/ai-cli-mcp/compare/v3.2.0...v3.3.0) (2026-12-15)
+
+
+### Features
+
+* support GPT-6.3 Astra and Gemini 4 models ([4718b74](https://github.com/mkXultra/ai-cli-mcp/commit/4718b746d590debefe07ac58dd4c46b5d05d394d))
+
 # [3.2.0](https://github.com/mkXultra/ai-cli-mcp/compare/v3.1.0...v3.2.0) (2026-11-23)
 
 
