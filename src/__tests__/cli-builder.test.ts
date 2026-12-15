@@ -49,12 +49,12 @@ describe('cli-builder', () => {
       expect(resolveModelAlias('claude-ultra')).toBe('opus');
     });
 
-    it('should resolve codex-ultra to gpt-6.2-astra', () => {
-      expect(resolveModelAlias('codex-ultra')).toBe('gpt-6.2-astra');
+    it('should resolve codex-ultra to gpt-6.3-astra', () => {
+      expect(resolveModelAlias('codex-ultra')).toBe('gpt-6.3-astra');
     });
 
-    it('should resolve gemini-ultra to gemini-3.8-flash-high', () => {
-      expect(resolveModelAlias('gemini-ultra')).toBe('gemini-3.8-flash-high');
+    it('should resolve gemini-ultra to gemini-4-neon-xhigh', () => {
+      expect(resolveModelAlias('gemini-ultra')).toBe('gemini-4-neon-xhigh');
     });
 
     it('should pass through non-alias model names', () => {
@@ -114,7 +114,7 @@ describe('cli-builder', () => {
 
     it('should throw for invalid reasoning effort value', () => {
       expect(() => getReasoningEffort('gpt-5.2', 'extreme')).toThrow(
-        'Invalid reasoning_effort: extreme. Allowed values: low, medium, high, xhigh, max, ultra.'
+        'Invalid reasoning_effort: extreme. Allowed values: low, medium, high, xhigh, max, ultra, persistent.'
       );
     });
 
@@ -128,6 +128,19 @@ describe('cli-builder', () => {
       expect(() => getReasoningEffort('gpt-6-luna', 'ultra')).toThrow(
         'Codex reasoning_effort for gpt-6-luna supports only low, medium, high, xhigh, max.'
       );
+    });
+
+    it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'codex', 'opus', 'grok-4.6', 'pi', 'opencode', 'gemini-4-hydrogen-xhigh'])(
+      'rejects persistent for unsupported model %s', (model) => {
+        expect(() => getReasoningEffort(model, 'persistent')).toThrow(/supports only|not supported/);
+      },
+    );
+
+    it('keeps older and unknown Gemini models restricted to their existing efforts', () => {
+      for (const model of ['gemini-3.8-flash-high', 'gemini-3.1-pro-high', 'gemini-unknown']) {
+        expect(() => getReasoningEffort(model, 'xhigh')).toThrow('supports only low, medium, high.');
+      }
+      expect(() => getReasoningEffort('gemini-4-hydrogen-xhigh', 'max')).toThrow('supports only low, medium, high, xhigh.');
     });
 
     it('should reject ultra for claude models', () => {
@@ -432,7 +445,7 @@ describe('cli-builder', () => {
         expect(cmd.args).toContain('gpt-5.3-codex');
       });
 
-      it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
+      it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
         'should build codex command for %s',
         (model) => {
           const cmd = buildCliCommand({
@@ -450,6 +463,7 @@ describe('cli-builder', () => {
       );
 
       it.each([
+        ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].map(effort => ['gpt-6.3-astra', effort]),
         ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => ['gpt-6.2-astra', effort]),
         ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => ['gpt-6.2-sol', effort]),
         ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(effort => ['gpt-6.1-terra', effort]),
@@ -505,8 +519,8 @@ describe('cli-builder', () => {
         });
 
         expect(cmd.agent).toBe('codex');
-        expect(cmd.resolvedModel).toBe('gpt-6.2-astra');
-        expect(cmd.args[cmd.args.indexOf('--model') + 1]).toBe('gpt-6.2-astra');
+        expect(cmd.resolvedModel).toBe('gpt-6.3-astra');
+        expect(cmd.args[cmd.args.indexOf('--model') + 1]).toBe('gpt-6.3-astra');
         expect(cmd.args).toContain('-c');
         expect(cmd.args).toContain('model_reasoning_effort=ultra');
       });
@@ -524,7 +538,7 @@ describe('cli-builder', () => {
         expect(cmd.args).not.toContain('model_reasoning_effort=ultra');
       });
 
-      it.each([['sol', 'gpt-6.2-sol'], ['astra', 'gpt-6.2-astra']])(
+      it.each([['sol', 'gpt-6.2-sol'], ['astra', 'gpt-6.3-astra']])(
         'should build the %s built-in without a default effort',
         (alias, model) => {
           const cmd = buildCliCommand({
@@ -596,6 +610,18 @@ describe('cli-builder', () => {
         expect(cmd.args).toContain('--print=test');
       });
 
+      it.each(['neon', 'hydrogen'].flatMap(family => ['low', 'medium', 'high', 'xhigh'].map(effort => [family, effort])))('passes %s %s effort for new and resumed sessions', (family, effort) => {
+        for (const session_id of [undefined, 'gemini-session']) {
+          const model = `gemini-4-${family}-${effort}`;
+          const cmd = buildCliCommand({ prompt: 'test', workFolder: '/tmp', model,
+            reasoning_effort: effort.toUpperCase(), session_id, cliPaths: DEFAULT_CLI_PATHS });
+          expect(cmd.agent).toBe('gemini');
+          expect(cmd.args[cmd.args.indexOf('--model') + 1]).toBe(model);
+          expect(cmd.args[cmd.args.indexOf('--effort') + 1]).toBe(effort);
+          if (session_id) expect(cmd.args).toContain(`--conversation=${session_id}`);
+        }
+      });
+
       it('should resolve gemini-ultra alias', () => {
         const cmd = buildCliCommand({
           prompt: 'test',
@@ -605,7 +631,7 @@ describe('cli-builder', () => {
         });
 
         expect(cmd.agent).toBe('gemini');
-        expect(cmd.resolvedModel).toBe('gemini-3.8-flash-high');
+        expect(cmd.resolvedModel).toBe('gemini-4-neon-xhigh');
       });
     });
 

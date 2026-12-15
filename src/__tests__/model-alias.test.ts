@@ -114,7 +114,7 @@ describe('user config loading', () => {
 });
 
 describe('configured alias resolution', () => {
-  it.each([['sol', 'gpt-6.2-sol', 'ultra'], ['astra', 'gpt-6.2-astra', 'ultra'], ['luna', 'gpt-6-luna', 'max']])('routes %s through Codex without fixing the default effort', (name, model, effort) => {
+  it.each([['sol', 'gpt-6.2-sol', 'ultra'], ['astra', 'gpt-6.3-astra', 'ultra'], ['luna', 'gpt-6-luna', 'max']])('routes %s through Codex without fixing the default effort', (name, model, effort) => {
     const cmd = command(name);
     expect(cmd).toMatchObject({ agent: 'codex', resolvedModel: model });
     expect(cmd.args[cmd.args.indexOf('--model') + 1]).toBe(model);
@@ -130,7 +130,7 @@ describe('configured alias resolution', () => {
     expect(() => command('luna', 'ultra')).toThrow('Codex reasoning_effort for gpt-6-luna supports only');
   });
 
-  it.each([['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'max'], ['gpt-6.1-terra', 'xhigh'], ['gpt-6.1-sol', 'max'], ['gpt-6.1-sol', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max']])('resolves an alias targeting %s with %s effort', (model, effort) => {
+  it.each([['gpt-6.3-astra', 'persistent'], ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'max'], ['gpt-6.1-terra', 'xhigh'], ['gpt-6.1-sol', 'max'], ['gpt-6.1-sol', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max']])('resolves an alias targeting %s with %s effort', (model, effort) => {
     configure({ coding: { model, reasoning_effort: effort } });
     const cmd = command('coding');
     expect(cmd).toMatchObject({ agent: 'codex', resolvedModel: model });
@@ -143,9 +143,9 @@ describe('configured alias resolution', () => {
 
   it('keeps built-in aliases and literal models working when no aliases are configured', () => {
     expect(getModelAliases()).toEqual(MODEL_ALIAS_DETAILS);
-    expect(resolveModelAlias('codex-ultra')).toBe('gpt-6.2-astra');
+    expect(resolveModelAlias('codex-ultra')).toBe('gpt-6.3-astra');
     expect(resolveModelAlias('sol')).toBe('gpt-6.2-sol');
-    expect(resolveModelAlias('astra')).toBe('gpt-6.2-astra');
+    expect(resolveModelAlias('astra')).toBe('gpt-6.3-astra');
     expect(resolveModelAlias('luna')).toBe('gpt-6-luna');
     expect(command('codex-ultra').args).toContain('model_reasoning_effort=ultra');
     expect(resolveModelAlias('sonnet')).toBe('sonnet');
@@ -173,13 +173,24 @@ describe('configured alias resolution', () => {
     }
   });
 
+  it.each(['astra', 'codex-ultra'])('allows explicit persistent to override %s effort', (name) => {
+    expect(command(name, ' PERSISTENT ').args).toContain('model_reasoning_effort=persistent');
+  });
+
+  it('supports a user alias for Hydrogen xhigh', () => {
+    configure({ vision: { model: 'gemini-4-hydrogen-xhigh', reasoning_effort: 'xhigh' } });
+    const cmd = command('vision');
+    expect(cmd.agent).toBe('gemini');
+    expect(cmd.args[cmd.args.indexOf('--effort') + 1]).toBe('xhigh');
+  });
+
   it('restores the astra built-in target and no default effort when its override is removed', () => {
     configure({ astra: { model: 'gpt-5.6-terra', reasoning_effort: 'xhigh' } });
     expect(command('astra').resolvedModel).toBe('gpt-5.6-terra');
     expect(command('astra').args).toContain('model_reasoning_effort=xhigh');
     configure({});
-    expect(getModelAliases()).toContainEqual({ name: 'astra', resolvesTo: 'gpt-6.2-astra', agent: 'codex' });
-    expect(command('astra').resolvedModel).toBe('gpt-6.2-astra');
+    expect(getModelAliases()).toContainEqual({ name: 'astra', resolvesTo: 'gpt-6.3-astra', agent: 'codex' });
+    expect(command('astra').resolvedModel).toBe('gpt-6.3-astra');
     expect(command('astra').args.some(arg => arg.startsWith('model_reasoning_effort='))).toBe(false);
   });
 

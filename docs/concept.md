@@ -122,8 +122,8 @@ src/
 
 ```
 claude-ultra  → opus (+ reasoning_effort: max)
-codex-ultra   → gpt-6-astra (+ reasoning_effort: ultra)
-gemini-ultra  → gemini-3.8-flash-high
+codex-ultra   → gpt-6.3-astra (+ reasoning_effort: ultra)
+gemini-ultra  → gemini-4-neon-xhigh
 ```
 
 `fable` は、別料金の usage credits が必要になる場合があるため、明示的に選択する Claude モデルとして扱う。組み込みの `claude-ultra` の既定値は Opus とする。

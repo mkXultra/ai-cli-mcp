@@ -1,8 +1,8 @@
-export const ALLOWED_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export const ALLOWED_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const CLAUDE_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const CODEX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
-const CODEX_MAX_REASONING_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
-const CODEX_ULTRA_REASONING_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra']);
+const CODEX_MAX_REASONING_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
+const CODEX_ULTRA_REASONING_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra']);
 const OPENCODE_MODEL_ERROR = 'Invalid OpenCode model. Expected exact syntax oc-<provider/model>.';
 const PI_MODEL_ERROR = 'Invalid Pi model. Expected exact syntax pi-<provider/model>.';
 
@@ -152,8 +152,11 @@ export function getReasoningEffort(model: string, rawValue: unknown): string {
     return normalized;
   }
   if (agent === 'gemini') {
-    if (!['low', 'medium', 'high'].includes(normalized)) {
-      throw new Error('Antigravity reasoning_effort supports only low, medium, high.');
+    const supported = /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model)
+      ? ['low', 'medium', 'high', 'xhigh']
+      : ['low', 'medium', 'high'];
+    if (!supported.includes(normalized)) {
+      throw new Error(`Antigravity reasoning_effort supports only ${supported.join(', ')}.`);
     }
     return normalized;
   }
@@ -168,7 +171,7 @@ export function getReasoningEffort(model: string, rawValue: unknown): string {
   }
   if (!ALLOWED_REASONING_EFFORTS.has(normalized)) {
     throw new Error(
-      `Invalid reasoning_effort: ${rawValue}. Allowed values: low, medium, high, xhigh, max, ultra.`
+      `Invalid reasoning_effort: ${rawValue}. Allowed values: low, medium, high, xhigh, max, ultra, persistent.`
     );
   }
   if (agent === 'claude' && !CLAUDE_REASONING_EFFORTS.has(normalized)) {
@@ -183,6 +186,9 @@ export function getReasoningEffort(model: string, rawValue: unknown): string {
     }
     if (CODEX_ULTRA_REASONING_MODELS.has(model)) {
       supportedEfforts.add('ultra');
+    }
+    if (model === 'gpt-6.3-astra') {
+      supportedEfforts.add('persistent');
     }
     if (supportedEfforts.has(normalized)) {
       return normalized;

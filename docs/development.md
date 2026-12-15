@@ -165,12 +165,12 @@ This will open a web interface where you can:
 3. Test different AI models including:
    - Claude models: `sonnet`, `sonnet[1m]`, `opus`, `opusplan`, `fable`, `haiku`
    - Codex models: `gpt-6-astra`, `gpt-5.4`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.2`
-   - Gemini models: `gemini-3.1-pro-high`, `gemini-3.8-flash-medium`, `gemini-3.8-flash-high`, `gemini-3.1-pro-low`
+   - Gemini models: `gemini-3.1-pro-high`, `gemini-4-hydrogen-medium`, `gemini-4-neon-xhigh`, `gemini-3.1-pro-low`
 
 Example test: Select the `run` tool and provide:
 - `prompt`: "What is 2+2?"
 - `workFolder`: "/tmp"
-- `model`: "gemini-3.8-flash-medium"
+- `model`: "gemini-4-hydrogen-medium"
 
 ## Configuration via Environment Variables
 

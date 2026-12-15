@@ -35,14 +35,15 @@ function parseArgs(argv: string[]): Record<string, string> {
 const USAGE = `Usage: npm run -s cli.run -- --model <model> --workFolder <path> --prompt "..." [options]
 
 Options:
-  --model              Model name or alias (e.g. sonnet, opus, sol, astra, codex-ultra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gemini-ultra, grok-4.6, opencode, oc-openai/gpt-5.4, pi, pi-openai-codex/gpt-6-astra)
+  --model              Model name or alias (e.g. sonnet, opus, sol, astra, codex-ultra, gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra, gemini-ultra, grok-4.6, opencode, oc-openai/gpt-5.4, pi, pi-openai-codex/gpt-6-astra)
   --workFolder         Working directory (absolute path)
   --prompt             Prompt string (mutually exclusive with --prompt_file)
   --prompt_file        Path to a file containing the prompt
   --session_id         Session ID to resume, including Grok, OpenCode, and Pi in-place resumes
-  --reasoning_effort   Claude/Codex/Grok/Pi: Pi=off|minimal|low|medium|high|xhigh|max; Antigravity=low|medium|high; unsupported for OpenCode
+  --reasoning_effort   Claude/Codex/Antigravity/Grok/Pi: Pi=off|minimal|low|medium|high|xhigh|max; Antigravity=low|medium|high (Neon/Hydrogen also xhigh); unsupported for OpenCode
   --help               Show this help message
 
+Codex: gpt-6.3-astra supports low/medium/high/xhigh/max/ultra/persistent. Antigravity: Gemini 4 Neon and Hydrogen support low/medium/high/xhigh.
 Grok uses its configured model with --model grok. Grok effort: grok-4.6=low|medium|high|xhigh; grok-4.5 and grok=low|medium|high. Omitted effort uses the CLI default.
 
 Raw CLI output goes to stdout. Use cli.run.parse to parse the output:
