@@ -3,6 +3,7 @@ import { getReasoningEffort, resolveModelSelection, type Agent } from './model-s
 
 export const CLAUDE_MODELS = ['sonnet', 'sonnet[1m]', 'opus', 'opusplan', 'fable', 'haiku'] as const;
 export const CODEX_MODELS = [
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gpt-6.1-terra',
@@ -21,6 +22,14 @@ export const CODEX_MODELS = [
   'gpt-5.2',
 ] as const;
 export const GEMINI_MODELS = [
+  'gemini-4-neon-xhigh',
+  'gemini-4-neon-high',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
+  'gemini-4-hydrogen-xhigh',
+  'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-low',
   'gemini-3.8-flash-high',
   'gemini-3.8-flash-medium',
   'gemini-3.8-flash-low',
@@ -53,10 +62,10 @@ export interface ModelAliasDetails {
 
 export const MODEL_ALIAS_DETAILS: readonly ModelAliasDetails[] = [
   { name: 'claude-ultra', resolvesTo: 'opus', agent: 'claude', defaultReasoningEffort: 'max' },
-  { name: 'codex-ultra', resolvesTo: 'gpt-6.2-astra', agent: 'codex', defaultReasoningEffort: 'ultra' },
-  { name: 'gemini-ultra', resolvesTo: 'gemini-3.8-flash-high', agent: 'gemini' },
+  { name: 'codex-ultra', resolvesTo: 'gpt-6.3-astra', agent: 'codex', defaultReasoningEffort: 'ultra' },
+  { name: 'gemini-ultra', resolvesTo: 'gemini-4-neon-xhigh', agent: 'gemini' },
   { name: 'sol', resolvesTo: 'gpt-6.2-sol', agent: 'codex' },
-  { name: 'astra', resolvesTo: 'gpt-6.2-astra', agent: 'codex' },
+  { name: 'astra', resolvesTo: 'gpt-6.3-astra', agent: 'codex' },
   { name: 'luna', resolvesTo: 'gpt-6-luna', agent: 'codex' },
 ] as const;
 

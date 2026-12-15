@@ -33,7 +33,7 @@ const tempDirs: string[] = [];
 const defaultModels: Record<LiveAgent, string> = {
   claude: 'haiku',
   codex: 'gpt-5.4',
-  gemini: 'gemini-3.8-flash-medium',
+  gemini: 'gemini-4-hydrogen-medium',
   opencode: 'opencode',
   grok: 'grok-4.6',
   pi: 'pi',
@@ -225,7 +225,7 @@ if (liveEnabled) {
         expect(models.aliases).toEqual(expect.any(Array));
         expect(models.claude).toContain('haiku');
         expect(models.codex).toContain('gpt-5.4');
-        expect(models.gemini).toContain('gemini-3.8-flash-medium');
+        expect(models.gemini).toContain('gemini-4-hydrogen-medium');
         expect(models).not.toHaveProperty('forge');
         expect(models.opencode).toContain('opencode');
         expect(models.pi).toContain('pi');
@@ -345,7 +345,7 @@ if (liveEnabled) {
           expect(models.aliases).toEqual(expect.any(Array));
           expect(models.claude).toContain('haiku');
           expect(models.codex).toContain('gpt-5.4');
-          expect(models.gemini).toContain('gemini-3.8-flash-medium');
+          expect(models.gemini).toContain('gemini-4-hydrogen-medium');
           expect(models).not.toHaveProperty('forge');
           expect(models.opencode).toContain('opencode');
           expect(models.pi).toContain('pi');

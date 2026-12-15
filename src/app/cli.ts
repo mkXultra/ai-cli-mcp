@@ -33,11 +33,12 @@ Options:
   --cwd <path>                 Working directory
   --prompt <text>              Prompt text
   --prompt-file <path>         Path to a prompt file
-  --model <model>              Model name or alias (e.g. sonnet, fable, claude-ultra, sol, astra, codex-ultra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gemini-3.1-pro-high, gemini-ultra, grok-4.6, opencode, oc-openai/gpt-5.4, pi, pi-openai-codex/gpt-6-astra)
+  --model <model>              Model name or alias (e.g. sonnet, fable, claude-ultra, sol, astra, codex-ultra, gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra, gemini-4-neon-xhigh, gemini-ultra, grok-4.6, opencode, oc-openai/gpt-5.4, pi, pi-openai-codex/gpt-6-astra)
   --session-id <id>            Resume a previous session, including Grok, OpenCode, and Pi in-place resumes
-  --reasoning-effort <level>   Reasoning level for Claude/Codex/Grok/Pi; Pi=off|minimal|low|medium|high|xhigh|max; unsupported for OpenCode
+  --reasoning-effort <level>   Reasoning level for Claude/Codex/Antigravity/Grok/Pi; Pi=off|minimal|low|medium|high|xhigh|max; unsupported for OpenCode
   --help, -h                   Show this help message
 
+Codex: gpt-6.3-astra supports low/medium/high/xhigh/max/ultra/persistent. Antigravity: Gemini 4 Neon and Hydrogen support low/medium/high/xhigh.
 Grok: grok-4.6=low/medium/high/xhigh; grok-4.5, grok (configured default), and other grok-* models=low/medium/high. Omitted effort uses the CLI default. Grok never accepts max/ultra.
 
 Compatibility aliases:
@@ -127,7 +128,7 @@ rm removes a user definition; removing a built-in override restores its default.
 Use ai-cli models to list aliases together with supported models.
 
 Options:
-  --effort <level>      Default reasoning effort for this alias (Claude/Codex/Grok/Pi)
+  --effort <level>      Default reasoning effort for this alias (Claude/Codex/Antigravity/Grok/Pi)
   --help, -h            Show this help message
 
 Compatibility aliases: --reasoning-effort, --reasoning_effort

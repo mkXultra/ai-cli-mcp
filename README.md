@@ -25,7 +25,7 @@ This MCP server provides tools that can be used by LLMs to interact with AI CLI 
 - Execute Grok Build CLI headlessly with `streaming-messages-json`, automatic tool approval, and automatic updates disabled
 - Execute OpenCode in non-interactive JSON mode (using `opencode run --format json --dir <workFolder> <prompt>`)
 - Execute Pi in non-interactive JSON mode with tool approval enabled for unattended runs
-- Support multiple AI models: Claude (sonnet, sonnet[1m], opus, opusplan, fable, haiku), Codex (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-astra, gpt-6.1-sol, gpt-6-sol, gpt-6-luna, gpt-5.4, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4-mini, gpt-5.3-codex, gpt-5.3-codex-spark, gpt-5.2), Gemini (gemini-3.8-flash-high/medium/low, gemini-3.7-flash-high/medium/low, gemini-3.6-flash-high/medium/low, gemini-3.1-pro-high/low), Grok (`grok`, `grok-4.6`, `grok-4.5`), OpenCode (`opencode` plus `oc-<provider/model>`), and Pi (`pi` plus `pi-<provider/model>`)
+- Support multiple AI models: Claude (sonnet, sonnet[1m], opus, opusplan, fable, haiku), Codex (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-astra, gpt-6.1-sol, gpt-6-sol, gpt-6-luna, gpt-5.4, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4-mini, gpt-5.3-codex, gpt-5.3-codex-spark, gpt-5.2), Gemini (gemini-4-neon-xhigh/high/medium/low, gemini-4-hydrogen-xhigh/high/medium/low, gemini-3.8-flash-high/medium/low, gemini-3.7-flash-high/medium/low, gemini-3.6-flash-high/medium/low, gemini-3.1-pro-high/low), Grok (`grok`, `grok-4.6`, `grok-4.5`), OpenCode (`opencode` plus `oc-<provider/model>`), and Pi (`pi` plus `pi-<provider/model>`)
 - Manage background processes with PID tracking
 - Parse and return structured outputs from both tools
 
@@ -85,7 +85,7 @@ ai-cli run --cwd /path/to/project --model gemini-ultra --prompt "Review this pro
 
 On Windows, follow the official PowerShell instructions. Discovery checks `~/.local/bin/agy` on macOS/Linux or `%LOCALAPPDATA%/agy/bin/agy.exe` on Windows, then `PATH`. Set `ANTIGRAVITY_CLI_NAME` to override this path.
 
-The backend key remains `gemini` in `doctor`, `models`, and process results. The built-in `gemini-ultra` selects `gemini-3.8-flash-high`. Update custom aliases targeting old Gemini CLI names with `ai-cli alias add`; `agy models` lists the names available to your account. A supplied `reasoning_effort` must match the model suffix (for example, `gemini-3.8-flash-medium` with `medium`). Other Antigravity model families are not routed through this backend.
+The backend key remains `gemini` in `doctor`, `models`, and process results. The built-in `gemini-ultra` selects `gemini-4-neon-xhigh` (requires access to Neon). Update custom aliases targeting old Gemini CLI names with `ai-cli alias add`; `agy models` lists the names available to your account. A supplied `reasoning_effort` must match the model suffix (for example, `gemini-4-neon-xhigh` with `xhigh`). Other Antigravity model families are not routed through this backend.
 
 `peek` reads incremental assistant text and optional tool start/completion events. `get_result`/`ai-cli result` return the final response and expose Antigravity's `conversation_id` as `session_id`; pass it to the next run to resume with `--conversation`. Old Gemini CLI output parsing and session resumption are not supported.
 
@@ -240,7 +240,7 @@ OpenCode model selection accepts either:
 
 `ai-cli models` runs `opencode models` and returns `opencode` plus discovered names such as `oc-openai/gpt-6-astra` in the `opencode` array. Each name can be passed directly to `run`. Discovery status and errors are available in `dynamicModelBackends.opencode.discovery`.
 
-Codex model selection uses `gpt-5.4` as the default advertised model. `gpt-6.2-sol` is fast and general-purpose for coding and everyday work, `gpt-6.2-astra` is the most capable model for complex coding and professional work, and `gpt-6.1-terra` is efficient for visual understanding and computer use. All three accept `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Older models such as `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, and `gpt-6-luna` remain available; `gpt-6-luna` accepts up to `max`. Omitting effort uses the CLI default. For example: `ai-cli run --cwd "$PWD" --model gpt-6.2-sol --reasoning-effort ultra --prompt "Review this project"`.
+Codex model selection uses `gpt-5.4` as the default advertised model. `gpt-6.2-sol` is fast and general-purpose for coding and everyday work, `gpt-6.3-astra` is the most capable model for complex coding and professional work, and `gpt-6.1-terra` is efficient for visual understanding and computer use. GPT-6.3-Astra additionally accepts `persistent` for long-running work through Codex CLI. All three accept `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Older models such as `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, and `gpt-6-luna` remain available; `gpt-6-luna` accepts up to `max`. Omitting effort uses the CLI default. For example: `ai-cli run --cwd "$PWD" --model gpt-6.2-sol --reasoning-effort ultra --prompt "Review this project"`.
 
 `doctor` checks only binary availability and path resolution. Its JSON output includes a `checks` block that marks login state and terms acceptance as unchecked.
 
@@ -296,7 +296,7 @@ Save a model and its default reasoning effort under a name you can use across pr
 
 ### Manage and use aliases from the CLI
 
-The built-in aliases `sol`, `astra`, and `luna` select `gpt-6.2-sol`, `gpt-6.2-astra`, and `gpt-6-luna`. They do not set a reasoning effort: omit `--reasoning-effort` to use the Codex CLI default, or specify it for a run. For example, `ai-cli run --cwd "$PWD" --model sol --prompt "Review this project"`. User aliases with the same names override these defaults; removing the user override with `ai-cli alias rm sol` restores the built-in target.
+The built-in aliases `sol`, `astra`, and `luna` select `gpt-6.2-sol`, `gpt-6.3-astra`, and `gpt-6-luna`. They do not set a reasoning effort: omit `--reasoning-effort` to use the Codex CLI default, or specify it for a run. For example, `ai-cli run --cwd "$PWD" --model sol --prompt "Review this project"`. User aliases with the same names override these defaults; removing the user override with `ai-cli alias rm sol` restores the built-in target.
 
 ```bash
 ai-cli alias add codex-coding gpt-5.6-terra --effort xhigh
@@ -325,7 +325,7 @@ ai-cli alias rm codex-coding
 ```bash
 # Override a built-in alias
 ai-cli alias add codex-ultra gpt-5.6-terra --effort xhigh
-# Restore its built-in gpt-6.2-astra / ultra definition
+# Restore its built-in gpt-6.3-astra / ultra definition
 ai-cli alias rm codex-ultra
 ```
 
@@ -412,15 +412,15 @@ Executes a prompt using Claude CLI, Codex CLI, Antigravity CLI (Gemini), OpenCod
 - `prompt_file` (string, optional): Path to a file containing the prompt. Either `prompt` or `prompt_file` is required. Can be absolute path or relative to `workFolder`.
 - `workFolder` (string, required): The working directory for the CLI execution. Must be an absolute path.
 **Models:**
-- **Ultra Aliases (built-in defaults; user config can override):** `claude-ultra` (`opus`, defaults to max effort and does not select Fable), `codex-ultra` (`gpt-6.2-astra`, defaults to ultra reasoning), `gemini-ultra`
+- **Ultra Aliases (built-in defaults; user config can override):** `claude-ultra` (`opus`, defaults to max effort and does not select Fable), `codex-ultra` (`gpt-6.3-astra`, defaults to ultra reasoning), `gemini-ultra`
 - Claude: `sonnet`, `sonnet[1m]`, `opus`, `opusplan`, `fable`, `haiku`
   - `fable` explicitly selects Claude Code's latest Fable model. Fable may require separately billed usage credits and is not selected by the built-in `claude-ultra` default.
-- Codex: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.4`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.2`
-- Gemini: `gemini-3.8-flash-high`, `gemini-3.8-flash-medium`, `gemini-3.8-flash-low`, Gemini 3.7/3.6 Flash variants, `gemini-3.1-pro-high`, `gemini-3.1-pro-low`
+- Codex: `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.4`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.2`
+- Gemini: `gemini-4-neon-xhigh`, `gemini-4-neon-high`, `gemini-4-neon-medium`, `gemini-4-neon-low`, `gemini-4-hydrogen-xhigh`, `gemini-4-hydrogen-high`, `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-low`, `gemini-3.8-flash-high`, `gemini-3.8-flash-medium`, `gemini-3.8-flash-low`, Gemini 3.7/3.6 Flash variants, `gemini-3.1-pro-high`, `gemini-3.1-pro-low`
 - Grok: `grok` for its configured default, `grok-4.6`, `grok-4.5`, and other native `grok-*` names
 - OpenCode: `opencode` for the configured default backend model, plus explicit wrappers like `oc-openai/gpt-5.4`
 - Pi: `pi` for its configured default model, plus explicit wrappers like `pi-openai-codex/gpt-6-astra`
-- `reasoning_effort` (string, optional): Reasoning control for Claude, Codex, Grok, and Pi. Pi maps `off|minimal|low|medium|high|xhigh|max` to `--thinking`. Grok uses `--reasoning-effort`: `grok-4.6` supports low/medium/high/xhigh; `grok-4.5`, the `grok` configured default, and other native Grok names accept low/medium/high. Omit effort to use the CLI default; max/ultra are rejected for Grok. Claude uses `--effort` (allowed: "low", "medium", "high", "xhigh", "max"). Codex uses `model_reasoning_effort` (base levels: "low", "medium", "high", "xhigh" for all Codex models; GPT-6.2 Astra/Sol and GPT-6.1 Terra also accept "max" and "ultra"; GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-5.6 Sol/Terra also accept "max" and "ultra", while GPT-6 Luna and GPT-5.6 Luna accept "max"; the built-in `sol` and `astra` aliases leave effort unset). Antigravity accepts `--effort low|medium|high`, which must match the model name suffix when present. OpenCode does not support `reasoning_effort`.
+- `reasoning_effort` (string, optional): Reasoning control for Claude, Codex, Antigravity, Grok, and Pi. Pi maps `off|minimal|low|medium|high|xhigh|max` to `--thinking`. Grok uses `--reasoning-effort`: `grok-4.6` supports low/medium/high/xhigh; `grok-4.5`, the `grok` configured default, and other native Grok names accept low/medium/high. Omit effort to use the CLI default; max/ultra are rejected for Grok. Claude uses `--effort` (allowed: "low", "medium", "high", "xhigh", "max"). Codex uses `model_reasoning_effort` (base levels: "low", "medium", "high", "xhigh" for all Codex models; GPT-6.3 Astra also accepts "max", "ultra", and "persistent"; GPT-6.2 Astra/Sol and GPT-6.1 Terra also accept "max" and "ultra"; GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-5.6 Sol/Terra also accept "max" and "ultra", while GPT-6 Luna and GPT-5.6 Luna accept "max"; the built-in `sol` and `astra` aliases leave effort unset). Antigravity accepts `--effort low|medium|high` (Gemini 4 Neon and Hydrogen also accept `xhigh`), which must match the model name suffix when present. OpenCode does not support `reasoning_effort`.
 - `session_id` (string, optional): Optional session ID to resume a previous session. Supported for Claude, Codex, Gemini, OpenCode, Grok, and Pi. Grok resumes via `--resume`; OpenCode and Pi resume in place via `--session` and may also be combined with explicit model selection.
 
 ### `wait`
