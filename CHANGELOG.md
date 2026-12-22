@@ -1,3 +1,16 @@
+# [3.4.0](https://github.com/mkXultra/ai-cli-mcp/compare/v3.3.0...v3.4.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* restore Vitest esbuild lock entries for npm 10 CI ([21f670d](https://github.com/mkXultra/ai-cli-mcp/commit/21f670deb19aa68cbd2b6708173ba85eaff2d4a7))
+* terminate Windows command shims with their CLI processes ([57c8a11](https://github.com/mkXultra/ai-cli-mcp/commit/57c8a117e3962050c30bfd541e4e95d71a2f51bd))
+
+
+### Features
+
+* publish job.finished events over MCP ([de41a7a](https://github.com/mkXultra/ai-cli-mcp/commit/de41a7aadbe19662427cf23f9bcb6b8427f48352))
+
 # [3.3.0](https://github.com/mkXultra/ai-cli-mcp/compare/v3.2.0...v3.3.0) (2026-12-15)
 
 
