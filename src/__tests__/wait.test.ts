@@ -4,7 +4,36 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { resolve as pathResolve } from 'node:path';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+
+const { serverMock, McpServerMock } = vi.hoisted(() => {
+  const serverMock = vi.fn(function (this: any) {
+    this.setRequestHandler = vi.fn();
+    this.registerCapabilities = vi.fn();
+    this.connect = vi.fn();
+    this.close = vi.fn();
+    this.onerror = undefined;
+  });
+
+  class McpServerMock {
+    server: any;
+
+    constructor() {
+      this.server = new (serverMock as any)();
+      if (this.server === undefined) this.server = {};
+      for (const method of ['setRequestHandler', 'registerCapabilities', 'connect', 'close']) {
+        if (typeof this.server[method] !== 'function') this.server[method] = vi.fn();
+      }
+      if (!('onerror' in this.server)) this.server.onerror = undefined;
+    }
+  }
+
+  return { serverMock, McpServerMock };
+});
+
+vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/server')>();
+  return { ...actual, McpServer: McpServerMock };
+});
 
 // Mock dependencies
 vi.mock('node:child_process');
@@ -18,32 +47,6 @@ vi.mock('node:path', () => ({
   join: vi.fn((...args) => args.join('/')),
   isAbsolute: vi.fn((path) => path.startsWith('/')),
   dirname: vi.fn((path) => '/tmp')
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js');
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  ListToolsRequestSchema: { name: 'listTools' },
-  CallToolRequestSchema: { name: 'callTool' },
-  ErrorCode: { 
-    InternalError: 'InternalError',
-    MethodNotFound: 'MethodNotFound',
-    InvalidParams: 'InvalidParams'
-  },
-  McpError: class extends Error {
-    code: any;
-    constructor(code: any, message: string) {
-      super(message);
-      this.code = code;
-    }
-  }
-}));
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: vi.fn().mockImplementation(function(this: any) {
-    this.setRequestHandler = vi.fn();
-    this.connect = vi.fn();
-    this.close = vi.fn();
-    this.onerror = undefined;
-    return this;
-  }),
 }));
 
 // Mock package.json
@@ -68,9 +71,9 @@ describe('Wait Tool Tests', () => {
     handlers = new Map();
     
     // Mock Server implementation to capture handlers
-    vi.mocked(Server).mockImplementation(function(this: any) {
+    serverMock.mockImplementation(function(this: any) {
       this.setRequestHandler = vi.fn((schema, handler) => {
-        handlers.set(schema.name, handler);
+        handlers.set(schema, handler);
       });
       this.connect = vi.fn();
       this.close = vi.fn();
@@ -81,7 +84,7 @@ describe('Wait Tool Tests', () => {
     // @ts-ignore
     const { ClaudeCodeServer } = module;
     server = new ClaudeCodeServer();
-    mockServerInstance = vi.mocked(Server).mock.results[0].value;
+    mockServerInstance = (server as any).createProtocolServer().server;
   };
 
   beforeEach(async () => {
@@ -109,7 +112,7 @@ describe('Wait Tool Tests', () => {
   };
 
   it('should wait for a single running process', async () => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     const mockProcess = createMockProcess(12345);
     mockSpawn.mockReturnValue(mockProcess);
 
@@ -153,7 +156,7 @@ describe('Wait Tool Tests', () => {
   });
 
   it.each([undefined, 0])('returns immediately for a completed process with timeout %s', async (timeout) => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     const mockProcess = createMockProcess(12346);
     mockSpawn.mockReturnValue(mockProcess);
 
@@ -186,7 +189,7 @@ describe('Wait Tool Tests', () => {
   });
 
   it('should wait for multiple processes', async () => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     
     // Process 1
     const p1 = createMockProcess(101);
@@ -224,7 +227,7 @@ describe('Wait Tool Tests', () => {
   });
 
   it('waits without a deadline for all processes when timeout is zero', async () => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     const p1 = createMockProcess(201);
     const p2 = createMockProcess(202);
     for (const child of [p1, p2]) {
@@ -265,7 +268,7 @@ describe('Wait Tool Tests', () => {
   it('should clear timeout timers after wait resolves', async () => {
     vi.useFakeTimers();
 
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     const mockProcess = createMockProcess(12348);
     mockSpawn.mockReturnValue(mockProcess);
 
@@ -300,7 +303,7 @@ describe('Wait Tool Tests', () => {
   });
 
   it.each([undefined, 0])('rejects a non-existent PID with timeout %s', async (timeout) => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     
     try {
       await callToolHandler({
@@ -316,13 +319,13 @@ describe('Wait Tool Tests', () => {
   });
 
   it.each([-1, NaN, Infinity, '0', null])('rejects invalid MCP timeout %s', async (timeout) => {
-    await expect(handlers.get('callTool')!({
+    await expect(handlers.get('tools/call')!({
       params: { name: 'wait', arguments: { pids: [12347], timeout } }
-    })).rejects.toMatchObject({ code: 'InvalidParams', message: expect.stringContaining('Invalid timeout') });
+    })).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('Invalid timeout') });
   });
 
   it.each([undefined, 0.1])('preserves finite waiting with timeout %s', async (timeout) => {
-    const callToolHandler = handlers.get('callTool')!;
+    const callToolHandler = handlers.get('tools/call')!;
     const mockProcess = createMockProcess(12347);
     mockSpawn.mockReturnValue(mockProcess);
 

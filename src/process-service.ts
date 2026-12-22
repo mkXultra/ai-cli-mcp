@@ -1,5 +1,8 @@
 import { terminateProcessTree } from './process-termination.js';
+import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
+import { constants as osConstants } from 'node:os';
+import { debugLog } from './cli-utils.js';
 import { buildCliCommand, type BuildCliCommandOptions } from './cli-builder.js';
 import { parseGrokOutput, parseClaudeOutput, parseCodexOutput, parseAntigravityOutput, parseOpenCodeOutput, parsePiOutput, PeekEventExtractor } from './parsers.js';
 import {
@@ -17,6 +20,23 @@ import { spawnCli } from './spawn-cli.js';
 export type AgentType = 'claude' | 'codex' | 'gemini' | 'opencode' | 'grok' | 'pi';
 export type ProcessStatus = 'running' | 'completed' | 'failed';
 
+/** Status a job reports once it is terminal, as `get_result` reports it. */
+export type TerminalJobStatus = Exclude<ProcessStatus, 'running'>;
+
+/**
+ * One terminal job, ready for publication as a `job.finished` event.
+ *
+ * `eventId` is assigned once when the job starts, so every observer of the
+ * same job sees the same id. The notification deliberately carries no output,
+ * prompt, or other metadata: subscribers call `get_result` for details.
+ */
+export interface TerminalJobEvent {
+  eventId: string;
+  pid: number;
+  agent: AgentType;
+  status: TerminalJobStatus;
+}
+
 interface TrackedProcess {
   pid: number;
   process: ChildProcess;
@@ -30,6 +50,28 @@ interface TrackedProcess {
   status: ProcessStatus;
   exitCode?: number;
   cancellationStarted?: boolean;
+  /** Stable per-job identity carried by the terminal event. */
+  eventId: string;
+  /**
+   * Set once when the terminal status is chosen. Later close/error/kill
+   * callbacks may still complete the result, but never change the status.
+   */
+  statusFinalized: boolean;
+  /**
+   * `close` was observed, so stdout/stderr are complete and the child's real
+   * exit is recorded. This is the only output-readiness condition: publication
+   * waits for it.
+   */
+  closeObserved: boolean;
+  /**
+   * A tree cancellation is still running and will append its warning and
+   * termination diagnostic. Publication waits until it settles.
+   */
+  cancellationPending: boolean;
+  /** The terminal event was handed to the publisher (or abandoned as disabled). */
+  published: boolean;
+  /** Teardown finished without a ready result: never announce this job. */
+  publicationAbandoned: boolean;
 }
 
 interface KillProcessResult {
@@ -53,6 +95,12 @@ export interface StartProcessResult {
 
 interface ProcessServiceOptions {
   cliPaths: BuildCliCommandOptions['cliPaths'];
+  /**
+   * Called exactly once per job, after the terminal status, final output and
+   * exit code are readable through `getProcessResult`. A throwing callback is
+   * logged and ignored: publishing an event must never change a job result.
+   */
+  onTerminal?: (event: TerminalJobEvent) => void;
 }
 
 function parseAgentOutput(agent: AgentType, stdout: string, stderr: string): any {
@@ -88,10 +136,12 @@ export class ProcessService {
   // The root can close before detached descendants finish terminating.
   private readonly cancellations = new Map<number, Promise<KillProcessResult>>();
   private readonly cliPaths: BuildCliCommandOptions['cliPaths'];
+  private readonly onTerminal?: (event: TerminalJobEvent) => void;
   private shuttingDown = false;
 
   constructor(options: ProcessServiceOptions) {
     this.cliPaths = options.cliPaths;
+    this.onTerminal = options.onTerminal;
   }
 
   startProcess(options: Omit<BuildCliCommandOptions, 'cliPaths'>): StartProcessResult {
@@ -116,8 +166,12 @@ export class ProcessService {
     let processEntry: TrackedProcess | undefined;
     childProcess.on('error', (error) => {
       if (processEntry) {
-        processEntry.status = 'failed';
         processEntry.stderr += `\nProcess error: ${error.message}`;
+        // A process error is terminal for this job, but it is not proof that
+        // the result is complete: a live child (or inherited pipes) can still
+        // write final output and report a real exit. Finalize the status now
+        // and let the shared readiness gate decide when to announce it.
+        this.selectTerminalStatus(processEntry, 'failed');
       }
     });
 
@@ -137,33 +191,47 @@ export class ProcessService {
       stdout: '',
       stderr: '',
       status: 'running',
+      eventId: `job-${randomUUID()}`,
+      statusFinalized: false,
+      closeObserved: false,
+      cancellationPending: false,
+      published: false,
+      publicationAbandoned: false,
     };
 
     this.processManager.set(pid, processEntry);
+    const entry = processEntry;
 
     // Decode once at the pipe boundary; collection and peek share complete characters.
     childProcess.stdout?.setEncoding?.('utf8');
     childProcess.stderr?.setEncoding?.('utf8');
+    // Keep collecting into the tracked entry even if `cleanup_processes`
+    // removed it from the list while a terminal publication was pending.
     childProcess.stdout?.on('data', (data) => {
-      const entry = this.processManager.get(pid);
-      if (entry) {
-        entry.stdout += data.toString();
-      }
+      entry.stdout += data.toString();
     });
 
     childProcess.stderr?.on('data', (data) => {
-      const entry = this.processManager.get(pid);
-      if (entry) {
-        entry.stderr += data.toString();
-      }
+      entry.stderr += data.toString();
     });
 
-    childProcess.on('close', (code) => {
-      const entry = this.processManager.get(pid);
-      if (entry) {
-        entry.status = !entry.cancellationStarted && code === 0 ? 'completed' : 'failed';
-        entry.exitCode = entry.cancellationStarted ? 143 : code ?? entry.exitCode;
+    childProcess.on('exit', (code, signal) => {
+      // Record the real exit as soon as it is known so `get_result` can report
+      // it while inherited pipes still keep `close` from arriving. This is
+      // deliberately not readiness: a descendant holding the inherited
+      // stdout/stderr open can still append output, so publication waits for
+      // the real `close` and never for elapsed time.
+      this.recordExitCode(entry, code, signal);
+    });
+
+    childProcess.on('close', (code, signal) => {
+      entry.closeObserved = true;
+      this.recordExitCode(entry, code, signal);
+      if (!entry.statusFinalized) {
+        const status: TerminalJobStatus = !entry.cancellationStarted && code === 0 ? 'completed' : 'failed';
+        this.selectTerminalStatus(entry, status);
       }
+      this.maybePublish(entry);
     });
 
     return {
@@ -336,6 +404,114 @@ export class ProcessService {
     };
   }
 
+  /**
+   * Chooses the terminal status exactly once. Whichever terminal callback runs
+   * first (close, error, or kill) decides `get_result`'s status; later
+   * callbacks may still complete the result but cannot change it. Status
+   * selection is deliberately separate from event publication so a kill can
+   * report `failed` immediately while the event waits for final output.
+   */
+  private selectTerminalStatus(entry: TrackedProcess, status: TerminalJobStatus): boolean {
+    if (entry.statusFinalized) return false;
+    entry.statusFinalized = true;
+    entry.status = status;
+    this.maybePublish(entry);
+    return true;
+  }
+
+  /**
+   * Records the exit code a real child reported. A requested tree cancellation
+   * keeps its established 143 mapping; otherwise the child's own code wins,
+   * and a signal-only close maps to 128 + signal number.
+   */
+  private recordExitCode(entry: TrackedProcess, code: number | null, signal: NodeJS.Signals | null): void {
+    if (entry.cancellationStarted) {
+      entry.exitCode = 143;
+      return;
+    }
+    if (code !== null) {
+      entry.exitCode = code;
+      return;
+    }
+    if (signal) {
+      const signalNumber = (osConstants.signals as Record<string, number>)[signal];
+      if (typeof signalNumber === 'number') entry.exitCode = 128 + signalNumber;
+    }
+  }
+
+  /**
+   * Publishes the terminal event once, and only when the result it announces is
+   * ready: the status is final, no tree cancellation is still appending its
+   * diagnostic, and the output is complete. Only an observed `close` proves the
+   * output is complete, so an event whose pipes are still open stays pending
+   * asynchronously and is never announced by elapsed time. Waiting here never
+   * blocks a tool call: every caller is an already-asynchronous callback.
+   */
+  private maybePublish(entry: TrackedProcess): void {
+    if (entry.published || entry.publicationAbandoned) return;
+    if (!entry.statusFinalized || entry.cancellationPending) return;
+    if (!this.onTerminal) {
+      // No subscriber exists, so there is nothing to wait for or deliver.
+      entry.published = true;
+      return;
+    }
+    this.publishTerminalEvent(entry);
+  }
+
+  /**
+   * Output readiness is separate from terminal status: a real `close` proves
+   * stdout/stderr are complete. Nothing else may stand in for it, so a child
+   * that exited while a descendant holds the inherited pipes open keeps its
+   * event pending until that writer is gone.
+   */
+  private isResultReady(entry: TrackedProcess): boolean {
+    return entry.closeObserved;
+  }
+
+  private publishTerminalEvent(entry: TrackedProcess): void {
+    if (entry.published || entry.publicationAbandoned) return;
+    if (!entry.statusFinalized || entry.status === 'running') return;
+    if (!this.isResultReady(entry)) return;
+    entry.published = true;
+    const onTerminal = this.onTerminal;
+    if (!onTerminal) return;
+    const status: TerminalJobStatus = entry.status === 'completed' ? 'completed' : 'failed';
+    try {
+      onTerminal({
+        eventId: entry.eventId,
+        pid: entry.pid,
+        agent: entry.toolType,
+        status,
+      });
+    } catch (error) {
+      // Delivery must never affect the job result.
+      debugLog(`[Events] Failed to publish terminal event for PID ${entry.pid}:`, error);
+    }
+  }
+
+  /**
+   * Publishes only the terminal events whose result is already complete at
+   * teardown, and abandons every other pending publication. A job that is
+   * still live, still draining inherited pipes, or still appending a tree
+   * diagnostic is never announced unfinished and never waited for; the
+   * connection is going away, so it will never be delivered anyway. Abandoning
+   * also keeps late `close`/`error` callbacks silent after teardown.
+   */
+  private flushTerminalPublications(): void {
+    for (const entry of this.processManager.values()) {
+      if (entry.published || entry.publicationAbandoned) continue;
+      if (entry.statusFinalized && !entry.cancellationPending && this.isResultReady(entry)) {
+        this.publishTerminalEvent(entry);
+        continue;
+      }
+      // Not finalized, still appending a tree diagnostic, or output not
+      // complete: never send an unfinished notification during teardown, and
+      // never wait for one. This includes a job whose cancellation did not
+      // terminate it and a job whose descendant still holds the pipes open.
+      entry.publicationAbandoned = true;
+    }
+  }
+
   private waitForProcessTerminal(processEntry: TrackedProcess): Promise<void> {
     if (processEntry.status !== 'running') {
       return Promise.resolve();
@@ -385,7 +561,22 @@ export class ProcessService {
   private async terminateTrackedProcess(processEntry: TrackedProcess): Promise<KillProcessResult> {
     const { pid } = processEntry;
     let warning: string | undefined;
-    if (processEntry.toolType === 'grok' || processEntry.toolType === 'gemini' || processEntry.toolType === 'pi') {
+    const treeOwned = processEntry.toolType === 'grok' || processEntry.toolType === 'gemini' || processEntry.toolType === 'pi';
+
+    if (!treeOwned) {
+      processEntry.process.kill('SIGTERM');
+      processEntry.stderr += '\nProcess terminated by user';
+      // A requested kill is terminal as failed immediately, matching
+      // `get_result`. The event still waits for close so it carries the
+      // child's final output and real exit code.
+      this.selectTerminalStatus(processEntry, 'failed');
+      return { pid, status: 'terminated', message: 'Process terminated successfully' };
+    }
+
+    // Register the in-flight diagnostic before signalling: a close that lands
+    // during tree termination must not publish a result without it.
+    processEntry.cancellationPending = true;
+    try {
       const termination = await terminateProcessTree(pid, {
         ownedProcessGroup: process.platform !== 'win32',
         hasExited: () => processEntry.process.exitCode !== null || processEntry.process.signalCode !== null,
@@ -399,18 +590,56 @@ export class ProcessService {
       if (!processEntry.cancellationStarted) {
         return { pid, status: 'terminated', message: 'Process already terminated' };
       }
-      processEntry.exitCode = 143;
-    } else {
-      processEntry.process.kill('SIGTERM');
-    }
-    processEntry.status = 'failed';
-    processEntry.stderr += '\nProcess terminated by user';
+      // Preserve the established tree cancellation code when the child never
+      // reported its own (for example a synthetic close in a unit test).
+      if (processEntry.exitCode === undefined) processEntry.exitCode = 143;
+      processEntry.stderr += '\nProcess terminated by user';
+      this.selectTerminalStatus(processEntry, 'failed');
 
-    return {
-      pid,
-      status: 'terminated',
-      message: `Process terminated successfully${warning ? `. ${warning}` : ''}`,
-    };
+      return {
+        pid,
+        status: 'terminated',
+        message: `Process terminated successfully${warning ? `. ${warning}` : ''}`,
+      };
+    } finally {
+      processEntry.cancellationPending = false;
+      this.maybePublish(processEntry);
+    }
+  }
+
+  /**
+   * Stops the host's own child handles from keeping the process alive once the
+   * connection is gone.
+   *
+   * Abandoning an unready notification releases the job result, not the host's
+   * `ChildProcess` and its `stdout`/`stderr` read handles: while a descendant
+   * holds the inherited pipes open those handles keep the event loop
+   * referenced, so a disconnected server can outlive its connection for as
+   * long as that writer lives. Teardown is the only point where the handles
+   * stop being needed, so they are unreferenced here rather than destroyed:
+   * already-collected output stays readable for a held pid, no signal is sent
+   * to any descendant, and an observed `close` remains the only
+   * output-readiness condition while the connection is open.
+   */
+  releaseHostHandles(): void {
+    for (const entry of this.processManager.values()) {
+      const child = entry.process;
+      for (const stream of [child.stdout, child.stderr]) {
+        const handle = stream as { unref?: () => void } | null;
+        try {
+          handle?.unref?.();
+        } catch {
+          // Releasing a host handle is best effort and never changes a result.
+        }
+      }
+      try {
+        // Also the child handle itself, which still exists for a root that has
+        // not exited (a non-cooperative child keeps running, unannounced).
+        child.unref?.();
+      } catch {
+        // As above.
+      }
+    }
   }
 
   async shutdown(): Promise<void> {
@@ -420,6 +649,10 @@ export class ProcessService {
       ...[...this.processManager.values()].filter((entry) => entry.status === 'running').map((entry) => entry.pid),
     ]);
     const results = await Promise.allSettled([...pids].map((pid) => this.killProcess(pid)));
+    // The connection is going away: publish only terminal results that are
+    // already complete, and abandon the rest instead of hanging or announcing
+    // an unfinished result.
+    this.flushTerminalPublications();
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
       if (result.value.status === 'running') throw new Error(result.value.message);
@@ -430,7 +663,11 @@ export class ProcessService {
     const removedPids: number[] = [];
 
     for (const [pid, process] of this.processManager.entries()) {
-      if (process.status !== 'running' && !this.cancellations.has(pid)) {
+      // A terminal job whose event is still waiting for output/close is kept so
+      // the announced result stays retrievable when the notification arrives.
+      // An abandoned notification will never arrive, so it does not pin the job.
+      const publicationPending = process.statusFinalized && !process.published && !process.publicationAbandoned;
+      if (process.status !== 'running' && !publicationPending && !this.cancellations.has(pid)) {
         removedPids.push(pid);
         this.processManager.delete(pid);
       }

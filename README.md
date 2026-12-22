@@ -399,6 +399,46 @@ After setting up the server, add the configuration to your MCP client's settings
 
 If the file doesn't exist, create it and add the `ai-cli-mcp` configuration.
 
+## MCP Events (opt-in, experimental)
+
+ACM publishes one standard [MCP Events](https://ts.sdk.modelcontextprotocol.io/v2/servers/events.html) event type on its existing stdio server: `job.finished`, served through the `io.modelcontextprotocol/events` extension (SEP-3415). ACM serves MCP over stdio only; it exposes no HTTP or SSE endpoint, so register it as a stdio server. A client that negotiates MCP protocol revision `2026-07-28` can subscribe once with empty arguments before starting runs; that one subscription covers every job started on the same server connection. The notification `data` carries only `pid`, `agent`, and `status` (`completed` or `failed`; a killed job is `failed`, the same status `get_result` reports). A stable per-job `eventId` travels in the event envelope beside `data`; it is not a fourth payload field. No output, prompt, user data, or other metadata is published, so call `get_result(pid)` to read the result.
+
+Events are optional and never forced. Without a subscription, `wait` (including `timeout: 0`) and `get_result` behave exactly as before. Tool results contain no subscription hints or event fields, the `run` response schema is unchanged, and the server does not inspect the client to decide what to expose.
+
+**Fresh subscriptions versus cursor replay.** A fresh subscription only receives events emitted after it starts: jobs that finished before it existed, or while no subscription was active, are not replayed into it. Resuming a subscription from a cursor on the same connection is different: the SDK keeps a small in-process buffer for emit-only events (by default the last 10 minutes, at most 10,000 events) and replays from it when the same connection resumes a subscription with an older cursor, as when the SDK client reconnects a push stream it abandoned because the transport fell behind. That replay is bounded best effort, not a durable log: the buffer is per ACM process, is lost when the process exits or the connection is replaced, and is evicted under load. For any job whose notification you did not receive, poll `get_result` or fall back to `wait`.
+
+### Claude Code (interactive, opt-in)
+
+MCP Events in Claude Code are an opt-in public beta. ACM's Events are usable only in a session that meets Claude Code's requirements for events:
+
+- Claude Code v2.1.345 or later.
+- A claude.ai sign-in on a Pro, Max, or Ultra plan.
+- A local, interactive terminal session with Code Mode off.
+- No LLM gateway, and feature-flag fetching on.
+- A model that supports auto mode.
+- ACM registered as a stdio server on protocol revision `2026-07-28`, for example with `claude mcp add --transport stdio ...` or a `command` entry in `.mcp.json`. ACM does not serve HTTP/SSE, so it cannot be added as an HTTP server, and claude.ai connectors are not supported yet.
+
+Start the session with events enabled:
+
+```bash
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
+```
+
+Then ask Claude which MCP events it can subscribe to, name `job.finished`, and **approve the permission prompt**. Claude Code cannot subscribe in some permission modes, such as `bypassPermissions` and `dontAsk`, so use a mode that can ask for approval. Subscribe before the first `run`, keep the subscription for later runs, and read results with `get_result(pid)` when a notification arrives. Only subscribe to servers you trust; the `job.finished` payload itself carries no free text that could steer the model.
+
+**Limitations**
+
+- MCP Events and its SDK API are experimental/public beta and may change in a minor release.
+- The subscription belongs to one server connection and one session. Exiting Claude Code or running `/clear` ends it, and Claude Code stops responding to events after 20 responses without a message from you; send a message to resume.
+- A fresh subscription starts at its own creation. A job that finished before the subscription started, or while no subscription was active, produces no notification. Resuming a subscription from a cursor on the same connection may replay recent events from the SDK's in-memory buffer (see "Fresh subscriptions versus cursor replay" above), but that replay is bounded and best effort: it is not a guaranteed replay of missed jobs and does not survive a server restart or connection replacement. Poll `get_result` or fall back to `wait` for jobs without a notification.
+- Delivery is best effort and does not affect job results. A dropped notification never changes a job's status or output.
+- `status` is `completed` or `failed` only. Cancelled or killed jobs report `failed`, matching `get_result`.
+- Claude Code can cache a legacy negotiation for a stdio server it has already probed. If events are not offered for ACM, start the session with `MCP_PROTOCOL_NEGOTIATION=auto` so Claude Code asks again for `2026-07-28` support.
+
+**Fallback**
+
+If your Claude Code version or session does not offer MCP Events — whether the client lacks support or the negotiated connection does not advertise the extension — or if you prefer not to opt in, do nothing special: every tool still works, and `wait` remains the completion primitive. A capable client can still end up on a connection where Events is unavailable (for example a legacy negotiation); use `wait` there as well. `wait` with `timeout: 0` waits for all listed PIDs without an ACM deadline, and `get_result`/`peek` keep their existing behaviour. Other MCP clients use the same fallback.
+
 ## Tools Provided
 
 This server exposes the following tools:
@@ -426,6 +466,8 @@ Executes a prompt using Claude CLI, Codex CLI, Antigravity CLI (Gemini), OpenCod
 ### `wait`
 
 Waits for multiple AI agent processes to complete and returns their combined results. Blocks until all specified PIDs finish or a timeout occurs.
+
+If MCP Events are available on your current connection, you can subscribe once to `job.finished` and call `get_result(pid)` on each notification instead of calling `wait`; otherwise use `wait`. See [MCP Events](#mcp-events-opt-in-experimental).
 
 Set `timeout` to `0` to wait until all specified processes finish without an ai-cli deadline. For example, call MCP `wait` with `{ "pids": [12345], "timeout": 0 }`, or use `ai-cli wait 12345 --timeout 0`. MCP client or transport timeouts still apply independently. A finite wait timeout returns an error and leaves the processes running.
 
