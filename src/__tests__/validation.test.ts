@@ -2,7 +2,35 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { z } from 'zod';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+const { serverMock, McpServerMock } = vi.hoisted(() => {
+  const serverMock = vi.fn(function (this: any) {
+    this.setRequestHandler = vi.fn();
+    this.registerCapabilities = vi.fn();
+    this.connect = vi.fn();
+    this.close = vi.fn();
+    this.onerror = undefined;
+  });
+
+  class McpServerMock {
+    server: any;
+
+    constructor() {
+      this.server = new (serverMock as any)();
+      if (this.server === undefined) this.server = {};
+      for (const method of ['setRequestHandler', 'registerCapabilities', 'connect', 'close']) {
+        if (typeof this.server[method] !== 'function') this.server[method] = vi.fn();
+      }
+      if (!('onerror' in this.server)) this.server.onerror = undefined;
+    }
+  }
+
+  return { serverMock, McpServerMock };
+});
+
+vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/server')>();
+  return { ...actual, McpServer: McpServerMock };
+});
 
 // Mock dependencies
 vi.mock('node:child_process', () => ({
@@ -18,33 +46,6 @@ vi.mock('node:path', () => ({
   join: vi.fn((...args) => args.join('/')),
   isAbsolute: vi.fn((path) => path.startsWith('/'))
 }));
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: vi.fn().mockImplementation(function(this: any) {
-    this.setRequestHandler = vi.fn();
-    this.connect = vi.fn();
-    this.close = vi.fn();
-    this.onerror = undefined;
-    return this;
-  }),
-}));
-
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  ListToolsRequestSchema: { name: 'listTools' },
-  CallToolRequestSchema: { name: 'callTool' },
-  ErrorCode: {
-    InternalError: 'InternalError',
-    MethodNotFound: 'MethodNotFound',
-    InvalidParams: 'InvalidParams'
-  },
-  McpError: class McpError extends Error {
-    code: string;
-    constructor(code: string, message: string) {
-      super(message);
-      this.code = code;
-      this.name = 'McpError';
-    }
-  }
-}));
 
 const mockExistsSync = vi.mocked(existsSync);
 const mockHomedir = vi.mocked(homedir);
@@ -55,7 +56,7 @@ describe('Argument Validation Tests', () => {
 
   function setupServerMock() {
     errorHandler = null;
-    vi.mocked(Server).mockImplementation(function(this: any) {
+    serverMock.mockImplementation(function(this: any) {
       this.setRequestHandler = vi.fn();
       this.connect = vi.fn();
       this.close = vi.fn();
@@ -88,11 +89,11 @@ describe('Argument Validation Tests', () => {
       const { ClaudeCodeServer } = module;
       
       const server = new ClaudeCodeServer();
-      const mockServerInstance = vi.mocked(Server).mock.results[0].value;
+      const mockServerInstance = (server as any).createProtocolServer().server;
       
       // Find tool definition  
       const listToolsCall = mockServerInstance.setRequestHandler.mock.calls.find(
-        (call: any[]) => call[0].name === 'listTools'
+        (call: any[]) => call[0] === 'tools/list'
       );
       
       const listHandler = listToolsCall[1];
@@ -123,11 +124,11 @@ describe('Argument Validation Tests', () => {
       const { ClaudeCodeServer } = module;
       
       const server = new ClaudeCodeServer();
-      const mockServerInstance = vi.mocked(Server).mock.results[0].value;
+      const mockServerInstance = (server as any).createProtocolServer().server;
       
       // Find tool definition  
       const listToolsCall = mockServerInstance.setRequestHandler.mock.calls.find(
-        (call: any[]) => call[0].name === 'listTools'
+        (call: any[]) => call[0] === 'tools/list'
       );
       
       const listHandler = listToolsCall[1];
@@ -163,9 +164,9 @@ describe('Argument Validation Tests', () => {
         schema.parse({});
       } catch (error: any) {
         // Both prompt and workFolder are required
-        expect(error.errors.length).toBe(2);
-        expect(error.errors.some((e: any) => e.path[0] === 'prompt')).toBe(true);
-        expect(error.errors.some((e: any) => e.path[0] === 'workFolder')).toBe(true);
+        expect(error.issues.length).toBe(2);
+        expect(error.issues.some((e: any) => e.path[0] === 'prompt')).toBe(true);
+        expect(error.issues.some((e: any) => e.path[0] === 'workFolder')).toBe(true);
       }
     });
 
@@ -218,12 +219,10 @@ describe('Argument Validation Tests', () => {
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(homedir).mockReturnValue('/home/user');
 
-      const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
-
-      vi.mocked(Server).mockImplementation(function(this: any) {
+      serverMock.mockImplementation(function(this: any) {
         mockServerInstance = {
           setRequestHandler: vi.fn((schema: any, handler: Function) => {
-            handlers.set(schema.name, handler);
+            handlers.set(schema, handler);
           }),
           connect: vi.fn(),
           close: vi.fn(),
@@ -238,6 +237,7 @@ describe('Argument Validation Tests', () => {
       const { ClaudeCodeServer } = module;
 
       const server = new ClaudeCodeServer();
+      (server as any).createProtocolServer();
       return { server, handlers };
     }
 
@@ -253,7 +253,7 @@ describe('Argument Validation Tests', () => {
       mockExistsSync.mockReturnValue(true);
 
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       // Test with non-string workFolder
       await expect(
@@ -271,7 +271,7 @@ describe('Argument Validation Tests', () => {
 
     it('should reject empty string prompt', async () => {
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       // Empty string prompt should be rejected
       await expect(
@@ -289,7 +289,7 @@ describe('Argument Validation Tests', () => {
 
     it('should reject invalid reasoning_effort values', async () => {
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       await expect(
         handler({
@@ -308,7 +308,7 @@ describe('Argument Validation Tests', () => {
 
     it('should reject unsupported Antigravity reasoning effort', async () => {
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       await expect(
         handler({
@@ -334,7 +334,7 @@ describe('Argument Validation Tests', () => {
       'oc-openai/gpt-5.4 ',
     ])('should reject malformed OpenCode model syntax at runtime: %s', async (model) => {
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       await expect(
         handler({
@@ -352,7 +352,7 @@ describe('Argument Validation Tests', () => {
 
     it('should reject reasoning_effort for OpenCode runtime requests', async () => {
       await setupServer();
-      const handler = handlers.get('callTool')!;
+      const handler = handlers.get('tools/call')!;
 
       await expect(
         handler({

@@ -4,6 +4,36 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { EventEmitter } from 'node:events';
 
+const { serverMock, McpServerMock } = vi.hoisted(() => {
+  const serverMock = vi.fn(function (this: any) {
+    this.setRequestHandler = vi.fn();
+    this.registerCapabilities = vi.fn();
+    this.connect = vi.fn();
+    this.close = vi.fn();
+    this.onerror = undefined;
+  });
+
+  class McpServerMock {
+    server: any;
+
+    constructor() {
+      this.server = new (serverMock as any)();
+      if (this.server === undefined) this.server = {};
+      for (const method of ['setRequestHandler', 'registerCapabilities', 'connect', 'close']) {
+        if (typeof this.server[method] !== 'function') this.server[method] = vi.fn();
+      }
+      if (!('onerror' in this.server)) this.server.onerror = undefined;
+    }
+  }
+
+  return { serverMock, McpServerMock };
+});
+
+vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@modelcontextprotocol/server')>();
+  return { ...actual, McpServer: McpServerMock };
+});
+
 // Mock dependencies
 vi.mock('node:child_process');
 vi.mock('node:fs');
@@ -11,34 +41,6 @@ vi.mock('../model-config.js', () => ({
   loadUserModelAliases: () => ({ path: '/test/config.json', aliases: new Map() }),
 }));
 vi.mock('node:os');
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js');
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  ListToolsRequestSchema: { name: 'listTools' },
-  CallToolRequestSchema: { name: 'callTool' },
-  ErrorCode: { 
-    InternalError: 'InternalError',
-    MethodNotFound: 'MethodNotFound',
-    InvalidParams: 'InvalidParams'
-  },
-  McpError: class McpError extends Error {
-    code: string;
-    constructor(code: string, message: string) {
-      super(message);
-      this.code = code;
-      this.name = 'McpError';
-    }
-  }
-}));
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: vi.fn().mockImplementation(function() {
-    return {
-      setRequestHandler: vi.fn(),
-      connect: vi.fn(),
-      close: vi.fn(),
-      onerror: undefined,
-    };
-  }),
-}));
 
 const mockExistsSync = vi.mocked(existsSync);
 const mockSpawn = vi.mocked(spawn);
@@ -72,12 +74,10 @@ describe('Process Management Tests', () => {
   });
 
   async function setupServer() {
-    const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
-    
-    vi.mocked(Server).mockImplementation(function(this: any) {
+    serverMock.mockImplementation(function(this: any) {
       mockServerInstance = {
         setRequestHandler: vi.fn((schema: any, handler: Function) => {
-          handlers.set(schema.name, handler);
+          handlers.set(schema, handler);
         }),
         connect: vi.fn(),
         close: vi.fn(),
@@ -90,7 +90,10 @@ describe('Process Management Tests', () => {
     const { ClaudeCodeServer } = module;
     
     const server = new ClaudeCodeServer();
-    
+    // One protocol server product per serveStdio factory call: build the one
+    // this test inspects, exactly as the stdio entry would.
+    (server as any).createProtocolServer();
+
     return { server, module, handlers };
   }
 
@@ -107,7 +110,7 @@ describe('Process Management Tests', () => {
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       const result = await callToolHandler!({
         params: {
           name: 'run',
@@ -135,7 +138,7 @@ describe('Process Management Tests', () => {
 
       mockSpawn.mockReturnValue(mockProcess);
 
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       await callToolHandler!({
         params: {
           name: 'run',
@@ -203,7 +206,7 @@ describe('Process Management Tests', () => {
 
       mockSpawn.mockReturnValue(mockProcess);
 
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       await callToolHandler!({
         params: {
           name: 'run',
@@ -262,7 +265,7 @@ describe('Process Management Tests', () => {
 
       mockSpawn.mockReturnValue(mockProcess);
 
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       await callToolHandler!({
         params: {
           name: 'run',
@@ -322,7 +325,7 @@ describe('Process Management Tests', () => {
 
       mockSpawn.mockReturnValue(mockProcess);
 
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       await callToolHandler!({
         params: {
           name: 'run',
@@ -401,7 +404,7 @@ describe('Process Management Tests', () => {
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       await callToolHandler!({
         params: {
           name: 'run',
@@ -436,7 +439,7 @@ describe('Process Management Tests', () => {
 さらに、特殊文字も含みます：「こんにちは」、『世界』
 最後の行です。`;
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       const result = await callToolHandler!({
         params: {
           name: 'run',
@@ -510,7 +513,7 @@ describe('Process Management Tests', () => {
 
 よろしくお願いします。`;
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       const result = await callToolHandler!({
         params: {
           name: 'run',
@@ -568,7 +571,7 @@ describe('Process Management Tests', () => {
 Unicodeテスト: 🎌 🗾 ✨
 環境変数風: $HOME と \${USER}`;
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       const result = await callToolHandler!({
         params: {
           name: 'run',
@@ -601,7 +604,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       try {
         await callToolHandler!({
           params: {
@@ -615,7 +618,7 @@ Unicodeテスト: 🎌 🗾 ✨
         expect.fail('Should have thrown');
       } catch (error: any) {
         expect(error.message).toContain('Failed to start claude CLI process');
-        expect(error.code).toBe('InternalError');
+        expect(error.code).toBe(-32603);
       }
 
       expect(mockProcess.listenerCount('error')).toBeGreaterThan(0);
@@ -636,7 +639,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({
@@ -683,7 +686,7 @@ Unicodeテスト: 🎌 🗾 ✨
 
       mockSpawn.mockReturnValue(mockProcess);
 
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
 
       // Start a process
       await callToolHandler!({
@@ -723,7 +726,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({
@@ -773,7 +776,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({
@@ -816,7 +819,7 @@ Unicodeテスト: 🎌 🗾 ✨
     it('should throw error for non-existent PID', async () => {
       const { handlers } = await setupServer();
       
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
       
       await expect(callToolHandler!({
         params: {
@@ -831,7 +834,7 @@ Unicodeテスト: 🎌 🗾 ✨
     it('should throw error for invalid PID parameter', async () => {
       const { handlers } = await setupServer();
       
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
       
       await expect(callToolHandler!({
         params: {
@@ -854,7 +857,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({
@@ -903,7 +906,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({
@@ -943,7 +946,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
       
       // Start and complete a process
       await callToolHandler!({
@@ -978,7 +981,7 @@ Unicodeテスト: 🎌 🗾 ✨
     it('should throw error for non-existent PID', async () => {
       const { handlers } = await setupServer();
       
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
       
       await expect(callToolHandler!({
         params: {
@@ -995,7 +998,7 @@ Unicodeテスト: 🎌 🗾 ✨
     it('should throw error for unknown tool', async () => {
       const { handlers } = await setupServer();
       
-      const callToolHandler = handlers.get('callTool');
+      const callToolHandler = handlers.get('tools/call');
       
       await expect(callToolHandler!({
         params: {
@@ -1018,7 +1021,7 @@ Unicodeテスト: 🎌 🗾 ✨
       
       mockSpawn.mockReturnValue(mockProcess);
       
-      const callToolHandler = handlers.get('callTool')!;
+      const callToolHandler = handlers.get('tools/call')!;
       
       // Start a process
       await callToolHandler!({

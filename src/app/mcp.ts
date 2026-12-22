@@ -1,12 +1,12 @@
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-  type ServerResult,
-} from '@modelcontextprotocol/sdk/types.js';
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  type CallToolResult,
+  type ListToolsResult,
+  type Server,
+} from '@modelcontextprotocol/server';
+import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { debugLog, getCliDoctorStatus, type CliBinaryStatus } from '../cli-utils.js';
@@ -14,6 +14,8 @@ import { getModelParameterDescription, getSupportedModelsDescription } from '../
 import { getDiscoveredModelsPayload } from '../model-discovery.js';
 import { validatePeekPids, validatePeekTimeSec } from '../peek.js';
 import { ProcessService } from '../process-service.js';
+import { createConnectionLifecycle, type ConnectionLifecycle } from './connection-lifecycle.js';
+import { createJobEventPublisher, type JobEventPublisher } from './events.js';
 
 const require = createRequire(import.meta.url);
 const SERVER_VERSION = (require('../../package.json') as { version: string }).version;
@@ -71,7 +73,7 @@ export async function spawnAsync(command: string, args: string[], options?: { ti
 }
 
 export class ClaudeCodeServer {
-  private server: Server;
+  private stdioHandle?: StdioServerHandle;
   private claudeCliPath: string;
   private codexCliPath: string;
   private geminiCliPath: string;
@@ -79,10 +81,15 @@ export class ClaudeCodeServer {
   private grokCliPath: string;
   private piCliPath: string;
   private processService: ProcessService;
+  private jobEvents: JobEventPublisher;
   private readonly shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   private signalHandler?: () => Promise<void>;
-  private stdinEndHandler?: () => void;
-  private cleanupPromise?: Promise<void>;
+  /**
+   * Owns the connection's teardown. Bound to the physical close of the stdio
+   * transport, which is the only edge that means "the wire is gone"; a
+   * protocol product (including a discarded discovery probe) closing is not.
+   */
+  private readonly connectionLifecycle: ConnectionLifecycle;
 
   constructor() {
     const doctorStatus = getCliDoctorStatus();
@@ -98,6 +105,7 @@ export class ClaudeCodeServer {
     console.error(`[Setup] Using Codex CLI command/path: ${this.codexCliPath}`);
     console.error(`[Setup] Using Antigravity CLI command/path: ${this.geminiCliPath}`);
     console.error(`[Setup] Using OpenCode CLI command/path: ${this.opencodeCliPath}`);
+    this.jobEvents = createJobEventPublisher();
     this.processService = new ProcessService({
       cliPaths: {
         claude: this.claudeCliPath,
@@ -107,23 +115,16 @@ export class ClaudeCodeServer {
         grok: this.grokCliPath,
         pi: this.piCliPath,
       },
+      // Terminal jobs publish on this server's Events extension only, after
+      // `get_result` can already report the same terminal status.
+      onTerminal: (event) => this.jobEvents.publish(event),
     });
 
-    this.server = new Server(
-      {
-        name: 'ai_cli_mcp',
-        version: SERVER_VERSION,
-      },
-      {
-        capabilities: {
-          tools: {},
-        },
-      }
-    );
+    this.connectionLifecycle = createConnectionLifecycle({
+      shutdown: () => this.shutdownConnection(),
+      onError: (error) => console.error('[Shutdown]', error),
+    });
 
-    this.setupToolHandlers();
-
-    this.server.onerror = (error) => console.error('[Error]', error);
     this.signalHandler = async () => {
       try {
         await this.cleanup();
@@ -134,9 +135,46 @@ export class ClaudeCodeServer {
       }
     };
     for (const signal of this.shutdownSignals) process.on(signal, this.signalHandler);
-    this.server.onclose = () => {
-      void this.cleanup().catch((error) => console.error('[Shutdown]', error));
-    };
+  }
+
+  /**
+   * Builds one protocol server product for exactly one `serveStdio` factory
+   * invocation.
+   *
+   * The stdio entry may call the factory for a disposable modern discovery
+   * probe, answer `server/discover` from it and then close it before pinning a
+   * fresh product for the connection's actual era. A product therefore owns
+   * only its own `McpServer`/`Server`: closing it (probe discard included)
+   * must never tear down the shared stdio wire or the long-lived job service.
+   *
+   * Connection-scoped state deliberately stays on this instance and is only
+   * released by {@linkcode cleanup}, which the physical stdio transport close
+   * (EOF, stdout failure or an internal SDK close such as a read-buffer
+   * overflow) and the shutdown signals trigger.
+   */
+  private createProtocolServer(): McpServer {
+    // Events are an McpServer option; the low-level Server does not install
+    // extensions. The tools stay on the low-level handlers below so their
+    // hand-written JSON Schema and JSON-RPC error behaviour are unchanged.
+    const mcpServer = new McpServer(
+      {
+        name: 'ai_cli_mcp',
+        version: SERVER_VERSION,
+      },
+      {
+        extensions: [this.jobEvents.extension],
+      }
+    );
+    const server = mcpServer.server;
+    server.registerCapabilities({ tools: {} });
+
+    this.setupToolHandlers(server);
+
+    server.onerror = (error) => console.error('[Error]', error);
+    // No `onclose` cleanup here on purpose: the entry closes a discarded probe
+    // instance, and that close is not a connection shutdown. The job service
+    // and the stdio handle belong to the connection, not to one product.
+    return mcpServer;
   }
 
   private resolveDoctorCliPath(status: CliBinaryStatus): string {
@@ -153,12 +191,14 @@ export class ClaudeCodeServer {
     return null;
   }
 
-  private setupToolHandlers(): void {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  private setupToolHandlers(server: Server): void {
+    server.setRequestHandler('tools/list', async () => ({
       tools: [
         {
           name: 'run',
           description: `AI Agent Runner: Starts a Claude, Codex, Antigravity (Gemini), OpenCode, Grok, or Pi CLI process in the background and returns a PID immediately. Use list_processes and get_result to monitor progress.
+
+**Completion notifications (conditional)**: If MCP Events are available on this connection (the client supports them and this server connection advertises the io.modelcontextprotocol/events extension with a job.finished event), subscribe once to job.finished with empty arguments before the first run, reuse that subscription for later runs, and call get_result(pid) when a notification arrives. Otherwise, including when a capable client's current connection does not offer Events, use the wait tool instead.
 
 • File ops: Create, read, (fuzzy) edit, move, copy, delete, list files, analyze/ocr images, file content analysis
 • Code: Generate / analyse / refactor / fix
@@ -324,9 +364,9 @@ ${getSupportedModelsDescription()}
           },
         }
       ],
-    }));
+    } as ListToolsResult));
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (args): Promise<ServerResult> => {
+    server.setRequestHandler('tools/call', async (args): Promise<CallToolResult> => {
       debugLog('[Debug] Handling CallToolRequest:', args);
 
       const toolName = args.params.name;
@@ -352,12 +392,12 @@ ${getSupportedModelsDescription()}
         case 'models':
           return this.handleModels();
         default:
-          throw new McpError(ErrorCode.MethodNotFound, `Tool ${toolName} not found`);
+          throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Tool ${toolName} not found`);
       }
     });
   }
 
-  private async handleRun(toolArguments: any): Promise<ServerResult> {
+  private async handleRun(toolArguments: any): Promise<CallToolResult> {
     if (isFirstToolUse) {
       console.error(`ai_cli_mcp v${SERVER_VERSION} started at ${serverStartupTime}`);
       isFirstToolUse = false;
@@ -365,7 +405,7 @@ ${getSupportedModelsDescription()}
 
     const cliConfigurationError = this.getCliConfigurationError();
     if (cliConfigurationError) {
-      throw new McpError(ErrorCode.InvalidParams, cliConfigurationError);
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, cliConfigurationError);
     }
 
     try {
@@ -384,12 +424,12 @@ ${getSupportedModelsDescription()}
         }]
       };
     } catch (error: any) {
-      const code = /Failed to start/.test(error.message) ? ErrorCode.InternalError : ErrorCode.InvalidParams;
-      throw new McpError(code, error.message);
+      const code = /Failed to start/.test(error.message) ? ProtocolErrorCode.InternalError : ProtocolErrorCode.InvalidParams;
+      throw new ProtocolError(code, error.message);
     }
   }
 
-  private async handleListProcesses(): Promise<ServerResult> {
+  private async handleListProcesses(): Promise<CallToolResult> {
     return {
       content: [{
         type: 'text',
@@ -398,9 +438,9 @@ ${getSupportedModelsDescription()}
     };
   }
 
-  private async handleGetResult(toolArguments: any): Promise<ServerResult> {
+  private async handleGetResult(toolArguments: any): Promise<CallToolResult> {
     if (!toolArguments.pid || typeof toolArguments.pid !== 'number') {
-      throw new McpError(ErrorCode.InvalidParams, 'Missing or invalid required parameter: pid');
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing or invalid required parameter: pid');
     }
 
     const pid = toolArguments.pid;
@@ -414,19 +454,19 @@ ${getSupportedModelsDescription()}
         }]
       };
     } catch (error: any) {
-      const code = /not found/.test(error.message) ? ErrorCode.InvalidParams : ErrorCode.InternalError;
-      throw new McpError(code, error.message);
+      const code = /not found/.test(error.message) ? ProtocolErrorCode.InvalidParams : ProtocolErrorCode.InternalError;
+      throw new ProtocolError(code, error.message);
     }
   }
 
-  private async handleWait(toolArguments: any): Promise<ServerResult> {
+  private async handleWait(toolArguments: any): Promise<CallToolResult> {
     if (!toolArguments.pids || !Array.isArray(toolArguments.pids) || toolArguments.pids.length === 0) {
-      throw new McpError(ErrorCode.InvalidParams, 'Missing or invalid required parameter: pids (must be a non-empty array of numbers)');
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing or invalid required parameter: pids (must be a non-empty array of numbers)');
     }
     if (toolArguments.timeout !== undefined && (
       typeof toolArguments.timeout !== 'number' || !Number.isFinite(toolArguments.timeout) || toolArguments.timeout < 0
     )) {
-      throw new McpError(ErrorCode.InvalidParams, 'Invalid timeout: expected a finite non-negative number (0 means no timeout)');
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid timeout: expected a finite non-negative number (0 means no timeout)');
     }
     try {
       const results = await this.processService.waitForProcesses(
@@ -441,12 +481,12 @@ ${getSupportedModelsDescription()}
         }]
       };
     } catch (error: any) {
-      const code = /not found/.test(error.message) ? ErrorCode.InvalidParams : ErrorCode.InternalError;
-      throw new McpError(code, error.message);
+      const code = /not found/.test(error.message) ? ProtocolErrorCode.InvalidParams : ProtocolErrorCode.InternalError;
+      throw new ProtocolError(code, error.message);
     }
   }
 
-  private async handlePeek(toolArguments: any): Promise<ServerResult> {
+  private async handlePeek(toolArguments: any): Promise<CallToolResult> {
     let pids: number[];
     let peekTimeSec: number;
     let includeToolCalls: boolean;
@@ -459,7 +499,7 @@ ${getSupportedModelsDescription()}
       }
       includeToolCalls = toolArguments.include_tool_calls === true;
     } catch (error: any) {
-      throw new McpError(ErrorCode.InvalidParams, error.message);
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, error.message);
     }
 
     try {
@@ -471,13 +511,13 @@ ${getSupportedModelsDescription()}
         }]
       };
     } catch (error: any) {
-      throw new McpError(ErrorCode.InternalError, `Failed to peek processes: ${error.message}`);
+      throw new ProtocolError(ProtocolErrorCode.InternalError, `Failed to peek processes: ${error.message}`);
     }
   }
 
-  private async handleKillProcess(toolArguments: any): Promise<ServerResult> {
+  private async handleKillProcess(toolArguments: any): Promise<CallToolResult> {
     if (!toolArguments.pid || typeof toolArguments.pid !== 'number') {
-      throw new McpError(ErrorCode.InvalidParams, 'Missing or invalid required parameter: pid');
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing or invalid required parameter: pid');
     }
 
     const pid = toolArguments.pid;
@@ -490,15 +530,15 @@ ${getSupportedModelsDescription()}
         }]
       };
     } catch (error: any) {
-      const code = /not found/.test(error.message) ? ErrorCode.InvalidParams : ErrorCode.InternalError;
-      const message = code === ErrorCode.InternalError
+      const code = /not found/.test(error.message) ? ProtocolErrorCode.InvalidParams : ProtocolErrorCode.InternalError;
+      const message = code === ProtocolErrorCode.InternalError
         ? `Failed to terminate process: ${error.message}`
         : error.message;
-      throw new McpError(code, message);
+      throw new ProtocolError(code, message);
     }
   }
 
-  private async handleCleanupProcesses(): Promise<ServerResult> {
+  private async handleCleanupProcesses(): Promise<CallToolResult> {
     return {
       content: [{
         type: 'text',
@@ -507,7 +547,7 @@ ${getSupportedModelsDescription()}
     };
   }
 
-  private async handleDoctor(): Promise<ServerResult> {
+  private async handleDoctor(): Promise<CallToolResult> {
     return {
       content: [{
         type: 'text',
@@ -516,7 +556,7 @@ ${getSupportedModelsDescription()}
     };
   }
 
-  private async handleModels(): Promise<ServerResult> {
+  private async handleModels(): Promise<CallToolResult> {
     return {
       content: [{
         type: 'text',
@@ -526,31 +566,51 @@ ${getSupportedModelsDescription()}
   }
 
   async run(): Promise<void> {
-    const transport = new StdioServerTransport();
-    // The SDK's stdio transport does not translate stdin EOF into onclose.
-    this.stdinEndHandler = () => { void this.cleanup().catch((error) => console.error('[Shutdown]', error)); };
-    process.stdin.once('end', this.stdinEndHandler);
-    process.stdin.once('close', this.stdinEndHandler);
-    await this.server.connect(transport);
+    // serveStdio owns the connection's era decision: a modern client opens
+    // with server/discover and gets the Events capability; a 2025-era client
+    // keeps the initialize handshake and the same tools without Events. Every
+    // factory call gets a fresh product so a discarded probe stays disposable.
+    //
+    // The entry owns the connection's transport; handing it the lifecycle's
+    // transport is what ties job shutdown to the physical wire close.
+    this.stdioHandle = serveStdio(() => this.createProtocolServer(), {
+      transport: this.connectionLifecycle.transport,
+      legacy: 'serve',
+      onerror: (error) => console.error('[Error]', error),
+    });
     console.error('AI CLI MCP server running on stdio');
   }
 
+  /**
+   * Tears the connection down on the actual transport lifecycle, not on one
+   * protocol server product. `serveStdio` closes the wire (and the pinned
+   * product) when stdin reaches EOF, stdout fails, or the SDK closes the
+   * transport internally; the job service is closed here because no product
+   * owns it. Memoized by the lifecycle, so shutdown signals, the transport
+   * close and explicit callers converge on one shutdown.
+   */
   cleanup(): Promise<void> {
-    this.cleanupPromise ??= (async () => {
+    return this.connectionLifecycle.shutdown();
+  }
+
+  private async shutdownConnection(): Promise<void> {
+    try {
       try {
         await this.processService.shutdown();
-        await this.server.close();
       } finally {
-        if (this.stdinEndHandler) {
-          process.stdin.off('end', this.stdinEndHandler);
-          process.stdin.off('close', this.stdinEndHandler);
-        }
-        if (this.signalHandler) {
-          for (const signal of this.shutdownSignals) process.removeListener(signal, this.signalHandler);
-        }
+        // The connection is gone: after teardown abandoned every unready
+        // notification, the host's own child pipe handles must not keep this
+        // disconnected process alive while a descendant still holds them open.
+        // Scoped to connection teardown, so `close` stays the only
+        // output-readiness condition while the connection is open.
+        this.processService.releaseHostHandles();
       }
-    })();
-    return this.cleanupPromise;
+      if (this.stdioHandle) await this.stdioHandle.close();
+    } finally {
+      if (this.signalHandler) {
+        for (const signal of this.shutdownSignals) process.removeListener(signal, this.signalHandler);
+      }
+    }
   }
 }
 
