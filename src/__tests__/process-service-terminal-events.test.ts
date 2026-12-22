@@ -129,6 +129,33 @@ describe('ProcessService terminal job events', () => {
     expect(service.getProcessResult(pid).status).toBe('failed');
   });
 
+  it('stops the Windows command shell and its CLI together, then waits for pipe closure', async () => {
+    const child = Object.assign(createChild(41040), { spawnfile: 'C:\\Windows\\System32\\CMD.EXE' });
+    vi.mocked(spawnCli).mockReturnValue(child as any);
+    vi.mocked(terminateProcessTree).mockImplementationOnce(async (_pid, options) => {
+      options?.onSignalSent?.();
+      child.emit('exit', 1);
+      return { terminated: true };
+    });
+    const events: TerminalJobEvent[] = [];
+    const service = createService(event => events.push(event));
+    const pid = start(service);
+    const platform = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      expect(await service.killProcess(pid)).toMatchObject({ status: 'terminated' });
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+    expect(terminateProcessTree).toHaveBeenCalledWith(pid, expect.objectContaining({ ownedProcessGroup: false }));
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
+    child.stdout.write('buffered output');
+    child.emit('close', 1);
+    expect(events).toHaveLength(1);
+    expect(service.getProcessResult(pid)).toMatchObject({ status: 'failed', exitCode: 143, stdout: 'buffered output' });
+  });
+
   it('does not publish twice when close and kill overlap', async () => {
     const child = createChild(41004);
     child.kill.mockImplementation(() => {

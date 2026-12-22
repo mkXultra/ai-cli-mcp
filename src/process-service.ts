@@ -2,6 +2,7 @@ import { terminateProcessTree } from './process-termination.js';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { constants as osConstants } from 'node:os';
+import { win32 } from 'node:path';
 import { debugLog } from './cli-utils.js';
 import { buildCliCommand, type BuildCliCommandOptions } from './cli-builder.js';
 import { parseGrokOutput, parseClaudeOutput, parseCodexOutput, parseAntigravityOutput, parseOpenCodeOutput, parsePiOutput, PeekEventExtractor } from './parsers.js';
@@ -78,6 +79,13 @@ interface KillProcessResult {
   pid: number;
   status: string;
   message: string;
+}
+
+function needsTreeTermination(entry: TrackedProcess): boolean {
+  // cross-spawn runs Windows .cmd and .bat shims through cmd.exe. Killing
+  // just that shell leaves the CLI alive with our stdout/stderr pipes open.
+  return entry.toolType === 'grok' || entry.toolType === 'gemini' || entry.toolType === 'pi'
+    || (process.platform === 'win32' && /^cmd(?:\.exe)?$/i.test(win32.basename(entry.process.spawnfile ?? '')));
 }
 
 export interface ProcessListItem {
@@ -545,7 +553,7 @@ export class ProcessService {
       };
     }
 
-    if (processEntry.toolType !== 'grok' && processEntry.toolType !== 'gemini' && processEntry.toolType !== 'pi') return this.terminateTrackedProcess(processEntry);
+    if (!needsTreeTermination(processEntry)) return this.terminateTrackedProcess(processEntry);
 
     // Register before signaling, and share the entire tree operation with other
     // kills and shutdown even after the root's public status becomes terminal.
@@ -561,9 +569,7 @@ export class ProcessService {
   private async terminateTrackedProcess(processEntry: TrackedProcess): Promise<KillProcessResult> {
     const { pid } = processEntry;
     let warning: string | undefined;
-    const treeOwned = processEntry.toolType === 'grok' || processEntry.toolType === 'gemini' || processEntry.toolType === 'pi';
-
-    if (!treeOwned) {
+    if (!needsTreeTermination(processEntry)) {
       processEntry.process.kill('SIGTERM');
       processEntry.stderr += '\nProcess terminated by user';
       // A requested kill is terminal as failed immediately, matching

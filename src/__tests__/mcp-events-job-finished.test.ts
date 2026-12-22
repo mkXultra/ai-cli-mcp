@@ -8,6 +8,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { EventsClientExtension, type EventSubscription } from '@modelcontextprotocol/client/ext/events';
 
 const SERVER_PATH = resolve('dist/bin/ai-cli-mcp.js');
+// Windows taskkill forcibly stops the process tree. Only POSIX children can
+// run the SIGTERM handlers that write more output and choose their exit code.
+const itWithSigtermHandler = it.skipIf(process.platform === 'win32');
 
 const FAKE_CLI_SOURCE = `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -313,7 +316,7 @@ describe('MCP job.finished events', () => {
     const collector = await subscribe(events);
 
     const job = await run(client, 'event-sleep please');
-    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    await waitForOutput(client, job.pid, 'event sleep output');
 
     const killResult = parseToolJson(await client.callTool({ name: 'kill_process', arguments: { pid: job.pid } }));
     expect(killResult.status).toBe('terminated');
@@ -323,6 +326,9 @@ describe('MCP job.finished events', () => {
 
     const result = parseToolJson(await client.callTool({ name: 'get_result', arguments: { pid: job.pid } }));
     expect(result.status).toBe('failed');
+    expect(result.stdout).toContain('event sleep output');
+    expect(result.stderr).toContain('Process terminated by user');
+    if (process.platform === 'win32') expect(result.exitCode).toBe(143);
 
     // The child's close must not publish a second event for the same job.
     await collector.expectNone(700);
@@ -332,7 +338,7 @@ describe('MCP job.finished events', () => {
     expect(waited[0]).toMatchObject({ pid: job.pid, status: 'failed' });
   }, 30000);
 
-  it('delivers a cancelled job only after its final output and real exit code exist', async () => {
+  itWithSigtermHandler('delivers a cancelled job only after its final output and real exit code exist', async () => {
     const { client, events } = await connectModern();
     const collector = await subscribe(events);
 
@@ -362,7 +368,7 @@ describe('MCP job.finished events', () => {
     await collector.expectNone(700);
   }, 30000);
 
-  it('keeps a slow cooperative cancellation silent past the legacy deadline, then delivers result-ready output', async () => {
+  itWithSigtermHandler('keeps a slow cooperative cancellation silent past the legacy deadline, then delivers result-ready output', async () => {
     const { client, events } = await connectModern();
     const collector = await subscribe(events);
 
@@ -409,7 +415,7 @@ describe('MCP job.finished events', () => {
     await collector.expectNone(1200);
   }, 40000);
 
-  it('holds an exited inherited-pipe job past the old deadline, then notifies once with both late markers', async () => {
+  itWithSigtermHandler('holds an exited inherited-pipe job past the old deadline, then notifies once with both late markers', async () => {
     const releaseFile = join(fakeCli.dir, 'inherited-close-release');
     const { client, events } = await connectModern({ ACM_TEST_INHERITED_RELEASE: releaseFile });
     const collector = await subscribe(events);
@@ -463,7 +469,7 @@ describe('MCP job.finished events', () => {
     await collector.expectNone(800);
   }, 40000);
 
-  it('abandons an inherited-output notification at teardown without waiting or publishing', async () => {
+  itWithSigtermHandler('abandons an inherited-output notification at teardown without waiting or publishing', async () => {
     const releaseFile = join(fakeCli.dir, 'inherited-hold-release');
     const { client, events } = await connectModern({ ACM_TEST_INHERITED_RELEASE: releaseFile });
     const collector = await subscribe(events);
@@ -491,7 +497,7 @@ describe('MCP job.finished events', () => {
     writeFileSync(releaseFile, 'release');
   }, 40000);
 
-  it('exits the server on raw stdin EOF while an exited root keeps inherited pipes open', async () => {
+  itWithSigtermHandler('exits the server on raw stdin EOF while an exited root keeps inherited pipes open', async () => {
     const releaseFile = join(fakeCli.dir, 'inherited-eof-release');
     const events = new EventsClientExtension();
     const client = new Client(
@@ -563,12 +569,7 @@ describe('MCP job.finished events', () => {
     const collector = await subscribe(events);
 
     const job = await run(client, 'event-cancel please', 'pi');
-    const startupDeadline = Date.now() + 5000;
-    while (Date.now() < startupDeadline) {
-      const current = parseToolJson(await client.callTool({ name: 'get_result', arguments: { pid: job.pid } }));
-      if (String(current.stdout).includes('event cancel started')) break;
-      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
-    }
+    await waitForOutput(client, job.pid, 'event cancel started');
 
     const killResult = parseToolJson(await client.callTool({ name: 'kill_process', arguments: { pid: job.pid } }));
     expect(killResult.status).toBe('terminated');
@@ -578,8 +579,11 @@ describe('MCP job.finished events', () => {
 
     const result = parseToolJson(await client.callTool({ name: 'get_result', arguments: { pid: job.pid } }));
     expect(result).toMatchObject({ pid: job.pid, status: 'failed', exitCode: 143 });
-    expect(result.stdout).toContain('final stdout after SIGTERM');
-    expect(result.stderr).toContain('final stderr after SIGTERM');
+    expect(result.stdout).toContain('event cancel started');
+    if (process.platform !== 'win32') {
+      expect(result.stdout).toContain('final stdout after SIGTERM');
+      expect(result.stderr).toContain('final stderr after SIGTERM');
+    }
     expect(result.stderr).toContain('Process terminated by user');
 
     await collector.expectNone(700);
